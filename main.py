@@ -1,7 +1,7 @@
 import os
 from enum import StrEnum
 from pathlib import Path
-
+import sys
 import psycopg
 from dotenv import load_dotenv
 from google import genai
@@ -37,7 +37,7 @@ def index_documents():
     doc_texts = [path.read_text() for path in paths]
 
     with psycopg.connect(DATABASE_URL) as conn:
-        conn.execute("CREATE EXTENSION IF NOT EXIST vector")
+        conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
         conn.execute(f"""
                     CREATE TABLE IF NOT EXISTS chunks (
                         id SERIAL PRIMARY KEY,
@@ -52,7 +52,36 @@ def index_documents():
         for text, vector in zip(doc_texts, vectors):
             conn.execute(
                 """
-                    INSERT INTO chunks
-                    VALUES (%s %s)
+                    INSERT INTO chunks (content, embedding)
+                    VALUES (%s, %s)
                 """, (text, Vector(vector)))
 
+def search(question: str, top_k: int = 3):
+    with psycopg.connect(DATABASE_URL) as conn:
+        register_vector(conn)
+        question_vector = Vector(embed([question], task_type=EmbeddingTaskType.RETRIEVAL_QUERY)[0])
+        return conn.execute(
+            """
+                SELECT id, content, embedding <=> %s AS distance
+                FROM chunks
+                ORDER BY distance
+                LIMIT %s
+            """, (question_vector, top_k)
+        ).fetchall()
+
+
+def main():
+    if "index" in sys.argv:
+        index_documents()
+        print("Документы импортированы")
+        return
+    while True:
+        question = input("Введите вопрос: ")
+
+        for id, content, distance in search(question):
+            print(f"ID: {id} | Distance: {distance:.4f}")
+            print(content)
+            print("----------")
+
+if __name__ == "__main__":
+    main()
